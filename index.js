@@ -1,18 +1,41 @@
+
 require('dotenv').config();
-const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, MessageFlags } = require('discord.js');
-const { joinVoiceChannel, getVoiceConnection, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
+
+const {
+  Client,
+  GatewayIntentBits,
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  MessageFlags
+} = require('discord.js');
+
+const {
+  joinVoiceChannel,
+  getVoiceConnection,
+  VoiceConnectionStatus,
+  entersState
+} = require('@discordjs/voice');
 
 const { DISCORD_TOKEN, CLIENT_ID, GUILD_ID } = process.env;
+
 if (!DISCORD_TOKEN || !CLIENT_ID || !GUILD_ID) {
-  console.error('Faltan DISCORD_TOKEN, CLIENT_ID o GUILD_ID en las variables de entorno.');
+  console.error('Faltan DISCORD_TOKEN, CLIENT_ID o GUILD_ID.');
   process.exit(1);
 }
 
+// Registrar comandos
 const commands = [
   new SlashCommandBuilder()
     .setName('join')
-    .setDescription('Conecta VoiceKeeper a un canal de voz por su ID.')
-    .addStringOption(option => option.setName('canal_id').setDescription('ID del canal de voz').setRequired(true)),
+    .setDescription('Conecta VoiceKeeper a un canal de voz.')
+    .addStringOption(option =>
+      option
+        .setName('canal_id')
+        .setDescription('ID del canal de voz')
+        .setRequired(true)
+    ),
+
   new SlashCommandBuilder()
     .setName('leave')
     .setDescription('Desconecta VoiceKeeper del canal de voz.')
@@ -20,73 +43,177 @@ const commands = [
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(DISCORD_TOKEN);
-  await rest.put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
-  console.log('Comandos /join y /leave registrados.');
+
+  await rest.put(
+    Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+    { body: commands }
+  );
+
+  console.log('Comandos registrados correctamente.');
 }
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates
+  ]
+});
 
-client.once('ready', () => console.log(`VoiceKeeper conectado como ${client.user.tag}`));
+client.once('ready', () => {
+  console.log(`VoiceKeeper conectado como ${client.user.tag}`);
+});
 
 client.on('interactionCreate', async interaction => {
   if (!interaction.isChatInputCommand()) return;
-  if (!interaction.inGuild()) {
-    return interaction.reply({ content: 'Este comando solo funciona dentro de un servidor.', flags: MessageFlags.Ephemeral });
-  }
+  if (!interaction.inGuild()) return;
+
+  // Responder inmediatamente a Discord
+  await interaction.deferReply({
+    flags: MessageFlags.Ephemeral
+  });
 
   if (interaction.commandName === 'join') {
-    const channelId = interaction.options.getString('canal_id', true).trim();
-    const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
-    if (!channel || !channel.isVoiceBased() || channel.guildId !== interaction.guildId) {
-      return interaction.reply({ content: 'No encuentro ese canal de voz en este servidor. Revisa el ID y los permisos.', flags: MessageFlags.Ephemeral });
-    }
-    const permissions = channel.permissionsFor(client.user);
-    if (!permissions?.has(['ViewChannel', 'Connect'])) {
-      return interaction.reply({ content: 'Necesito los permisos Ver canal y Conectarse en ese canal.', flags: MessageFlags.Ephemeral });
-    }
+    try {
+      const channelId = interaction.options
+        .getString('canal_id', true)
+        .trim();
 
-    const existing = getVoiceConnection(interaction.guildId);
-    if (existing) existing.destroy();
+      const channel = await interaction.guild.channels
+        .fetch(channelId)
+        .catch(() => null);
 
-    const connection = joinVoiceChannel({
-      channelId: channel.id,
-      guildId: interaction.guildId,
-      adapterCreator: interaction.guild.voiceAdapterCreator,
-      selfDeaf: true,
-      selfMute: true
-    });
+      if (
+        !channel ||
+        !channel.isVoiceBased() ||
+        channel.guildId !== interaction.guildId
+      ) {
+        return interaction.editReply(
+          'No encuentro ese canal de voz. Comprueba el ID.'
+        );
+      }
 
-    connection.on('stateChange', async (_oldState, newState) => {
-      if (newState.status === VoiceConnectionStatus.Disconnected) {
+      const permissions = channel.permissionsFor(client.user);
+
+      if (!permissions?.has(['ViewChannel', 'Connect'])) {
+        return interaction.editReply(
+          'Necesito los permisos Ver canal y Conectarse.'
+        );
+      }
+
+      // Eliminar una conexión anterior
+      const existing = getVoiceConnection(interaction.guildId);
+
+      if (existing) {
+        existing.destroy();
+      }
+
+      console.log(`Intentando conectar a ${channel.name}...`);
+
+      const connection = joinVoiceChannel({
+        channelId: channel.id,
+        guildId: interaction.guildId,
+        adapterCreator: interaction.guild.voiceAdapterCreator,
+        selfDeaf: true,
+        selfMute: true
+      });
+
+      // Registrar cambios de estado
+      connection.on('stateChange', (oldState, newState) => {
+        console.log(
+          `Voz: ${oldState.status} -> ${newState.status}`
+        );
+      });
+
+      connection.on('error', error => {
+        console.error('Error de conexión de voz:', error);
+      });
+
+      // Intentar recuperar conexiones interrumpidas
+      connection.on('stateChange', async (_oldState, newState) => {
+        if (newState.status !== VoiceConnectionStatus.Disconnected) {
+          return;
+        }
+
+        console.log('Conexión interrumpida. Intentando recuperar...');
+
         try {
           await Promise.race([
-            entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
-            entersState(connection, VoiceConnectionStatus.Connecting, 5_000)
+            entersState(
+              connection,
+              VoiceConnectionStatus.Signalling,
+              5_000
+            ),
+            entersState(
+              connection,
+              VoiceConnectionStatus.Connecting,
+              5_000
+            )
           ]);
-        } catch {
-          // A new /join may be needed if Discord or the host ends the connection.
-          if (getVoiceConnection(interaction.guildId) === connection) connection.destroy();
-        }
-      }
-    });
 
-    try {
-      await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
-      return interaction.reply({ content: `Estoy conectado a **${channel.name}** y permaneceré en silencio mientras el proceso esté en línea.`, flags: MessageFlags.Ephemeral });
-    } catch {
-      connection.destroy();
-      return interaction.reply({ content: 'No pude conectar. Comprueba los permisos del canal y vuelve a intentarlo.', flags: MessageFlags.Ephemeral });
+          console.log('Intento de reconexión en marcha.');
+        } catch {
+          console.log('No se pudo recuperar la conexión.');
+
+          if (getVoiceConnection(interaction.guildId) === connection) {
+            connection.destroy();
+          }
+        }
+      });
+
+      try {
+        await entersState(
+          connection,
+          VoiceConnectionStatus.Ready,
+          30_000
+        );
+
+        console.log('VoiceKeeper conectado correctamente.');
+
+        return interaction.editReply(
+          `¡Conectado a **${channel.name}**! Permaneceré en silencio mientras el proceso esté activo.`
+        );
+
+      } catch (error) {
+        console.error('No se alcanzó el estado Ready:', error);
+
+        if (getVoiceConnection(interaction.guildId) === connection) {
+          connection.destroy();
+        }
+
+        return interaction.editReply(
+          'No pude establecer la conexión de voz. Revisa los registros de Railway.'
+        );
+      }
+
+    } catch (error) {
+      console.error('Error en /join:', error);
+
+      return interaction.editReply(
+        'Ocurrió un error al intentar conectarme. Revisa los registros.'
+      );
     }
   }
 
   if (interaction.commandName === 'leave') {
     const connection = getVoiceConnection(interaction.guildId);
-    if (!connection) return interaction.reply({ content: 'No estoy conectado a ningún canal de voz.', flags: MessageFlags.Ephemeral });
+
+    if (!connection) {
+      return interaction.editReply(
+        'No estoy conectado a ningún canal de voz.'
+      );
+    }
+
     connection.destroy();
-    return interaction.reply({ content: 'Me he desconectado del canal de voz.', flags: MessageFlags.Ephemeral });
+
+    console.log('VoiceKeeper se desconectó manualmente.');
+
+    return interaction.editReply(
+      'Me he desconectado del canal de voz.'
+    );
   }
 });
 
+// Iniciar bot
 (async () => {
   try {
     await registerCommands();
