@@ -110,12 +110,17 @@ client.on('interactionCreate', async interaction => {
       console.log(`Intentando conectar a ${channel.name}...`);
 
       const connection = joinVoiceChannel({
-        channelId: channel.id,
-        guildId: interaction.guildId,
-        adapterCreator: interaction.guild.voiceAdapterCreator,
-        selfDeaf: true,
-        selfMute: true
-      });
+  channelId: channel.id,
+  guildId: interaction.guildId,
+  adapterCreator: interaction.guild.voiceAdapterCreator,
+  selfDeaf: true,
+  selfMute: true,
+  debug: true
+});
+
+connection.on('debug', message => {
+  console.log(`[VOICE DEBUG] ${message}`);
+});
 
       // Registrar cambios de estado
       connection.on('stateChange', (oldState, newState) => {
